@@ -1,8 +1,10 @@
+import { useGameStore } from "@/store/game.store";
 import { useRouter } from "next/navigation";
 import { Socket } from "socket.io-client";
 
 export const useGameHandler = (socket: Socket) => {
     const router=useRouter()
+    const setIsBotGame=useGameStore((s)=>s.setIsBotGame)
     const handleKickAction = (roomId: string, targetSocketId: string) => {
         socket.emit('kick_player', { roomId, targetSocketId });
     };
@@ -14,7 +16,6 @@ export const useGameHandler = (socket: Socket) => {
         });
     }
     const startGame=(roomId : string)=>{
-        console.log("Inside start game")
         socket.emit("start_game", { roomId });
     }
     const handlePlayAgain = (roomId:string) => socket.emit('play_again', { roomId });
@@ -27,6 +28,7 @@ export const useGameHandler = (socket: Socket) => {
         }
         socket.emit('leave_room', { roomId ,userId});
         router.push('/');
+        setIsBotGame(false)
     };
     const requestRoomData=(roomId : string)=>{
         socket.emit('request_room_data', { roomId });
@@ -39,7 +41,6 @@ export const useGameHandler = (socket: Socket) => {
     const reJoinRoom=(roomId : string)=>{
         const userId = localStorage.getItem('game_user_id');
         if(!userId) return
-        console.log("Inside rejoin room emitter (frontend) : ",roomId,userId)
         socket.emit('rejoin_room',{roomId,userId})
     }
     return { handleKickAction,submitGuess,startGame,handlePlayAgain,handleDisbandRoom,handleLeaveRoom,requestRoomData,playerReadyToggle,reJoinRoom}

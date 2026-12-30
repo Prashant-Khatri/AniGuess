@@ -7,8 +7,6 @@ import { getAdmin, getTakenAvatars, isAuthorized } from './controllers/redis.con
 const PORT = Number(process.env.PORT) || 8000;
 const FRONTEND_URL=process.env.NEXT_FRONTEND_URL!
 
-console.log("Frontend url in index ts",FRONTEND_URL)
-
 app.use(cors({
     origin : [FRONTEND_URL],
     methods : ['GET','POST']

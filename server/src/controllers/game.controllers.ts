@@ -2,6 +2,7 @@ import { Server, Socket } from "socket.io";
 import { redis } from "../config/redis.js";
 import { Character, ICharacter } from "../models/character.models.js";
 import { IPlayers } from "./room.controllers.js";
+import { activeSessions, CharacterBotPool } from "../lib/botManager.js";
 
 const disconnectionTimers: Record<string, NodeJS.Timeout> = {};
 
@@ -16,7 +17,7 @@ export const reJoinRoom = (io: Server, socket: Socket) => {
         pipeline1.exists(`socket_to_user:${socket.id}`);
         pipeline1.hgetall(`${roomKey}:players`);
         pipeline1.hget(roomKey, 'adminId');
-        pipeline1.hmget(roomKey, 'status', 'currentRound', 'hint1', 'hint2', 'timerEndsAt', 'currentCharacterUrl');
+        pipeline1.hmget(roomKey, 'status', 'currentRound', 'hint1', 'hint2', 'timerEndsAt', 'currentCharacterUrl', 'isBotGame', 'totalRounds', 'imagesInOneRound', 'guessTime', 'maxPlayers');
         const results = await pipeline1.exec();
         if (!results) return;
         const isFirstTimeMounting = results[0][1] as number;
@@ -38,6 +39,11 @@ export const reJoinRoom = (io: Server, socket: Socket) => {
         const hint2 = roomState[3] || '';
         const timerEndsAt = parseInt(roomState[4] || '0', 10);
         const currentCharacterUrl = roomState[5] || '';
+        const isBotGame = roomState[6] == 'true';
+        const totalRounds=parseInt(roomState[7] || '3', 10);
+        const imagesInOneRound=parseInt(roomState[8] || '5', 10);
+        const guessTime=parseInt(roomState[9] || '20', 10);
+        const maxPlayers=parseInt(roomState[4] || '8', 10);
         const timeLeftInSecond = Math.max(0, (timerEndsAt - Date.now()) / 1000);
         playersRaw[userId] = JSON.stringify(reJoiningPlayer);
         const freshPlayers: IPlayers[] = Object.values(playersRaw).map((p) => JSON.parse(p));
@@ -49,7 +55,7 @@ export const reJoinRoom = (io: Server, socket: Socket) => {
         }
         await pipeline2.exec();
         await socket.join(roomId);
-        socket.to(roomId).emit('player_rejoin', { freshPlayers, userName: reJoiningPlayer.userName });
+        if (isBotGame) socket.to(roomId).emit('player_rejoin', { freshPlayers, userName: reJoiningPlayer.userName });
         socket.emit('rejoin_success', {
             status,
             currentRound,
@@ -58,7 +64,12 @@ export const reJoinRoom = (io: Server, socket: Socket) => {
             hint2,
             freshPlayers,
             currentCharacterUrl,
-            isAdmin
+            isAdmin,
+            isBotGame,
+            totalRounds,
+            imagesInOneRound,
+            guessTime,
+            maxPlayers
         });
         if (disconnectionTimers[userId]) {
             clearTimeout(disconnectionTimers[userId]);
@@ -159,131 +170,193 @@ export const syncEndGameData = (io: Server, socket: Socket) => {
 
 export const handlePlayerPermanentlyLeft = async (io: Server, userId: string) => {
     try {
-        const roomId = await redis.get(`user_to_room:${userId}`);
+        const userRoomKey = `user_to_room:${userId}`;
+        const roomId = await redis.get(userRoomKey);
         if (!roomId) return;
+
         const roomKey = `room:${roomId}`;
         const playersHashKey = `${roomKey}:players`;
+        const avatarsKey = `${roomKey}:taken_avatars`;
+
         const pipeline1 = redis.pipeline();
         pipeline1.exists(roomKey);
-        pipeline1.hget(roomKey, 'adminId');
+        pipeline1.hmget(roomKey, 'adminId', 'isBotGame');
         pipeline1.hgetall(playersHashKey);
         const results1 = await pipeline1.exec();
+
         if (!results1) return;
-        const roomExists = results1[0][1] as number;
-        if (!roomExists) return;
-        const adminId = results1[1][1] as string | null;
-        const playersRaw = results1[2][1] as Record<string, string> || {};
+        const roomExists = results1[0]?.[1] as number;
+        if (!roomExists) {
+            await redis.del(userRoomKey);
+            return;
+        }
+
+        const roomFields = (results1[1]?.[1] as (string | null)[]) || [];
+        const playersRaw = (results1[2]?.[1] as Record<string, string>) || {};
+        const adminId = roomFields[0];
+        const isBotGame = roomFields[1] === 'true';
+
         const targetPlayerRaw = playersRaw[userId];
-        if (!targetPlayerRaw) return;
+        if (!targetPlayerRaw) {
+            await redis.del(userRoomKey);
+            return;
+        }
+
         const playerToBeRemoved: IPlayers = JSON.parse(targetPlayerRaw);
+        const socketMappingKey = `socket_to_user:${playerToBeRemoved.socketId}`;
+
+        if (isBotGame) {
+            await activeSessions.get(roomId)?.destroyBotSession();
+            activeSessions.delete(roomId);
+
+            const pipeline2 = redis.pipeline();
+            pipeline2.del(roomKey, playersHashKey, avatarsKey);
+            pipeline2.del(userRoomKey, socketMappingKey);
+            await pipeline2.exec();
+            return;
+        }
+
         const isAdmin = adminId === playerToBeRemoved.socketId;
-        let newAdminUserName = "";
+        let newAdminUserName = '';
         let newAdminSocketId: string | null = null;
+
+        const remainingPlayers = Object.entries(playersRaw)
+            .filter(([id]) => id !== userId)
+            .map(([, raw]) => JSON.parse(raw) as IPlayers);
+
         if (isAdmin) {
-            const nextHost = Object.values(playersRaw)
-                .map((p) => JSON.parse(p) as IPlayers)
-                .find((p) => p.socketId !== playerToBeRemoved.socketId);
+            const nextHost = remainingPlayers.find((p) => p.socketId !== playerToBeRemoved.socketId);
             if (nextHost) {
                 newAdminSocketId = nextHost.socketId;
                 newAdminUserName = nextHost.userName;
             }
         }
-        delete playersRaw[userId];
-        const remainingPlayers = Object.values(playersRaw).map((p) => JSON.parse(p) as IPlayers);
-        const remainingPlayerCount = remainingPlayers.length;
+
         const pipeline2 = redis.pipeline();
-        if (remainingPlayerCount === 0) {
-            pipeline2.del(roomKey, playersHashKey, `${roomKey}:taken_avatars`);
-            pipeline2.del(`user_to_room:${userId}`);
-            pipeline2.del(`socket_to_user:${playerToBeRemoved.socketId}`);
+
+        if (remainingPlayers.length === 0) {
+            pipeline2.del(roomKey, playersHashKey, avatarsKey);
+            pipeline2.del(userRoomKey, socketMappingKey);
             await pipeline2.exec();
             return;
         }
+
         pipeline2.hdel(playersHashKey, userId);
-        pipeline2.srem(`${roomKey}:taken_avatars`, playerToBeRemoved.avatarId);
-        pipeline2.del(`user_to_room:${userId}`);
-        pipeline2.del(`socket_to_user:${playerToBeRemoved.socketId}`);
+        if (playerToBeRemoved.avatarId) {
+            pipeline2.srem(avatarsKey, playerToBeRemoved.avatarId);
+        }
+        pipeline2.del(userRoomKey, socketMappingKey);
         if (isAdmin && newAdminSocketId) {
             pipeline2.hset(roomKey, 'adminId', newAdminSocketId);
         }
         await pipeline2.exec();
+
         io.to(roomId).emit('room_state_update', remainingPlayers);
         io.to(roomId).emit('player_leaved', {
             isAdmin,
             newAdminUserName,
             userName: playerToBeRemoved.userName,
-            roomId
+            roomId,
         });
     } catch (error) {
-        console.error("Error encountered handling permanent player departure: ", error);
+        console.log('Error encountered handling permanent player departure:', error);
     }
 };
 
 export const leaveRoom = (io: Server, socket: Socket) => {
-    socket.on('leave_room', async (data: { roomId: string, userId: string }) => {
+    socket.on('leave_room', async (data: { roomId: string; userId: string }) => {
         try {
             const { roomId, userId } = data;
             const roomKey = `room:${roomId}`;
             const playersHashKey = `${roomKey}:players`;
+            const avatarsKey = `${roomKey}:taken_avatars`;
+
             const pipeline1 = redis.pipeline();
             pipeline1.exists(roomKey);
-            pipeline1.hget(roomKey, 'adminId');
+            pipeline1.hmget(roomKey, 'adminId', 'isBotGame');
             pipeline1.hgetall(playersHashKey);
             const results1 = await pipeline1.exec();
+
             if (!results1) return;
-            const roomExists = results1[0][1] as number;
-            if (!roomExists) return;
-            const adminId = results1[1][1] as string | null;
-            const playersRaw = results1[2][1] as Record<string, string> || {};
+            const roomExists = results1[0]?.[1] as number;
+            if (!roomExists) {
+                return socket.emit('game_error', { message: 'Room does not exist' });
+            }
+
+            const roomFields = (results1[1]?.[1] as (string | null)[]) || [];
+            const playersRaw = (results1[2]?.[1] as Record<string, string>) || {};
+            const adminId = roomFields[0];
+            const isBotGame = roomFields[1] === 'true';
+
             const targetPlayerRaw = playersRaw[userId];
             if (!targetPlayerRaw) {
-                return socket.emit('game_error', { message: "Player profile not discovered in this channel" });
+                return socket.emit('game_error', { message: 'Player profile not discovered in this channel' });
             }
-            const playerToBeRemoved: IPlayers = JSON.parse(targetPlayerRaw);
-            const isAdmin = adminId === socket.id;
-            let newAdminUserName = "";
-            let newAdminSocketId: string | null = null;
-            if (isAdmin) {
-                const nextHost = Object.values(playersRaw)
-                    .map((p) => JSON.parse(p) as IPlayers)
-                    .find((p) => p.socketId !== socket.id);
 
+            const playerToBeRemoved: IPlayers = JSON.parse(targetPlayerRaw);
+
+            if (isBotGame) {
+                activeSessions.get(roomId)?.destroyBotSession();
+                const pipeline2 = redis.pipeline();
+                pipeline2.del(roomKey, playersHashKey, avatarsKey);
+                pipeline2.del(`user_to_room:${userId}`);
+                pipeline2.del(`socket_to_user:${socket.id}`);
+                await pipeline2.exec();
+
+                await socket.leave(roomId);
+                return;
+            }
+
+            const isAdmin = adminId === socket.id;
+            let newAdminUserName = '';
+            let newAdminSocketId: string | null = null;
+
+            const remainingPlayers = Object.entries(playersRaw)
+                .filter(([id]) => id !== userId)
+                .map(([, raw]) => JSON.parse(raw) as IPlayers);
+
+            if (isAdmin) {
+                const nextHost = remainingPlayers.find((p) => p.socketId !== socket.id);
                 if (nextHost) {
                     newAdminSocketId = nextHost.socketId;
                     newAdminUserName = nextHost.userName;
                 }
             }
-            delete playersRaw[userId];
-            const remainingPlayers = Object.values(playersRaw).map((p) => JSON.parse(p) as IPlayers);
-            const remainingPlayerCount = remainingPlayers.length;
+
             const pipeline2 = redis.pipeline();
-            if (remainingPlayerCount === 0) {
-                pipeline2.del(roomKey, playersHashKey, `${roomKey}:taken_avatars`);
+
+            if (remainingPlayers.length === 0) {
+                pipeline2.del(roomKey, playersHashKey, avatarsKey);
                 pipeline2.del(`user_to_room:${userId}`);
                 pipeline2.del(`socket_to_user:${socket.id}`);
                 await pipeline2.exec();
                 await socket.leave(roomId);
                 return;
             }
+
             pipeline2.hdel(playersHashKey, userId);
-            pipeline2.srem(`${roomKey}:taken_avatars`, playerToBeRemoved.avatarId);
-            pipeline2.del(`user_to_room:${userId}`);
-            pipeline2.del(`socket_to_user:${socket.id}`);
+            if (playerToBeRemoved.avatarId) {
+                pipeline2.srem(avatarsKey, playerToBeRemoved.avatarId);
+            }
             if (isAdmin && newAdminSocketId) {
                 pipeline2.hset(roomKey, 'adminId', newAdminSocketId);
             }
+            pipeline2.del(`user_to_room:${userId}`);
+            pipeline2.del(`socket_to_user:${socket.id}`);
             await pipeline2.exec();
+
             socket.to(roomId).emit('room_state_update', remainingPlayers);
             socket.to(roomId).emit('player_leaved', {
                 isAdmin,
                 newAdminUserName,
                 userName: playerToBeRemoved.userName,
-                roomId
+                roomId,
             });
+
             await socket.leave(roomId);
         } catch (error) {
-            console.error("Critical error inside leave vector execution:", error);
-            socket.emit('game_error', { message: "Failed to cleanly detach from current workspace infrastructure" });
+            console.error('Critical error inside leave vector execution:', error);
+            socket.emit('game_error', { message: 'Failed to cleanly detach from current workspace infrastructure' });
         }
     });
 };
@@ -295,12 +368,14 @@ export const disbandRoom = (io: Server, socket: Socket) => {
             const roomKey = `room:${roomId}`;
             const playersHashKey = `${roomKey}:players`;
             const pipeline1 = redis.pipeline();
-            pipeline1.hget(roomKey, 'adminId');
+            pipeline1.hmget(roomKey, 'adminId', 'isBotGame');
             pipeline1.hgetall(playersHashKey);
             const results = await pipeline1.exec();
             if (!results) return;
-            const adminId = results[0][1] as string | null;
+            const roomFields = results[0][1] as (string | null)[];
             const totalRosterRaw = results[1][1] as Record<string, string> || {};
+            const adminId = roomFields[0];
+            const isBotGame = roomFields[1] == 'true';
             if (adminId !== socket.id) {
                 return socket.emit('game_error', { message: "Unable to disband room" });
             }
@@ -314,6 +389,9 @@ export const disbandRoom = (io: Server, socket: Socket) => {
             }
             pipeline2.del(roomKey, playersHashKey, `${roomKey}:taken_avatars`);
             await pipeline2.exec();
+            if (isBotGame) {
+                activeSessions.get(roomId)?.destroyBotSession()
+            }
             io.to(roomId).emit('room_disbanded');
             io.in(roomId).socketsLeave(roomId);
         } catch (error) {
@@ -366,7 +444,7 @@ export const playAgain = (io: Server, socket: Socket) => {
             const roomKey = `room:${roomId}`;
             const playersHashKey = `${roomKey}:players`;
             const pipeline1 = redis.pipeline();
-            pipeline1.hmget(roomKey, 'adminId', 'status');
+            pipeline1.hmget(roomKey, 'adminId', 'status', 'isBotGame');
             pipeline1.hgetall(playersHashKey);
             const results = await pipeline1.exec();
             if (!results) return;
@@ -374,6 +452,7 @@ export const playAgain = (io: Server, socket: Socket) => {
             const allPlayersRaw = results[1][1] as Record<string, string> || {};
             const adminId = roomFields[0];
             const status = roomFields[1];
+            const isBotGame = roomFields[2] == 'true';
             if (status !== 'ended') return;
             if (socket.id !== adminId) {
                 return socket.emit('game_error', { message: 'Only host can change status to lobby' });
@@ -392,6 +471,7 @@ export const playAgain = (io: Server, socket: Socket) => {
                 hint1Revealed: 'false',
                 hint2Revealed: 'false',
                 timerEndsAt: '',
+                isBotGame: isBotGame ? 'true' : 'false'
             });
             const resetedAllPlayers: IPlayers[] = Object.entries(allPlayersRaw).map(([userId, profileStr]) => {
                 const profile: IPlayers = JSON.parse(profileStr);
@@ -403,6 +483,9 @@ export const playAgain = (io: Server, socket: Socket) => {
                 return profile;
             });
             await pipeline2.exec();
+            if (isBotGame) {
+                activeSessions.get(roomId)?.playAgain()
+            }
             return io.to(roomId).emit('play_again_success', resetedAllPlayers);
         } catch (error) {
             console.error("Couldn't reset the game : ", error);
@@ -418,7 +501,7 @@ export const kickPlayer = (io: Server, socket: Socket) => {
             const roomKey = `room:${roomId}`;
             const playersHashKey = `${roomKey}:players`;
             const pipeline1 = redis.pipeline();
-            pipeline1.hmget(roomKey, 'adminId', 'status');
+            pipeline1.hmget(roomKey, 'adminId', 'status', 'isBotGame');
             pipeline1.hgetall(playersHashKey);
             const results1 = await pipeline1.exec();
             if (!results1) return;
@@ -426,6 +509,8 @@ export const kickPlayer = (io: Server, socket: Socket) => {
             const playersRaw = results1[1][1] as Record<string, string> || {};
             const adminId = roomFields[0];
             const status = roomFields[1];
+            const isBotGame = roomFields[2] == 'true';
+            if (isBotGame) return;
             if (socket.id !== adminId) {
                 return socket.emit('game_error', { message: "Only host can kick players" });
             }
@@ -486,7 +571,7 @@ export const handlePlayerGuess = (io: Server, socket: Socket) => {
             const trimmedGuess = guess.trim();
             const cleanedGuess = trimmedGuess.toLowerCase();
             const pipeline1 = redis.pipeline();
-            pipeline1.hmget(roomKey, 'status', 'currentCharacterName', 'currentAnswer', 'alternateAnswer', 'timerEndsAt');
+            pipeline1.hmget(roomKey, 'status', 'currentCharacterName', 'currentAnswer', 'alternateAnswer', 'timerEndsAt', 'isBotGame');
             pipeline1.hgetall(playersHashKey);
             const results1 = await pipeline1.exec();
             if (!results1) return;
@@ -497,6 +582,7 @@ export const handlePlayerGuess = (io: Server, socket: Socket) => {
             const animeName = roomFields[2];
             const alternateAnswerRaw = roomFields[3];
             const timerEndsAtStr = roomFields[4] || "0";
+            const isBotGame = roomFields[5] == 'true';
             if (status === 'intermission' || status === 'ended') return;
             const playerRaw = playersRaw[userId];
             if (!playerRaw) return;
@@ -525,7 +611,7 @@ export const handlePlayerGuess = (io: Server, socket: Socket) => {
                 io.to(roomId).emit('room_state_update', allPlayers);
                 const totalOnlinePlayers = allPlayers.filter(p => p.isOnline).length;
                 const totalGuessedCorrectly = allPlayers.filter(p => p.hasGuessed && p.isOnline).length;
-                if (totalGuessedCorrectly >= totalOnlinePlayers) {
+                if (isBotGame || totalGuessedCorrectly >= totalOnlinePlayers) {
                     await endTurnIntermission(io, roomId);
                 }
             }
@@ -549,7 +635,7 @@ export const endTurnIntermission = async (io: Server, roomId: string) => {
         const roomKey = `room:${roomId}`;
         const playersHashKey = `${roomKey}:players`;
         const pipeline1 = redis.pipeline();
-        pipeline1.hmget(roomKey, 'status', 'currentCharacterName', 'currentAnswer', 'alternateAnswer', 'currentCharacterUrl');
+        pipeline1.hmget(roomKey, 'status', 'currentCharacterName', 'currentAnswer', 'alternateAnswer', 'currentCharacterUrl', 'isBotGame');
         pipeline1.hgetall(playersHashKey);
 
         const results1 = await pipeline1.exec();
@@ -563,8 +649,12 @@ export const endTurnIntermission = async (io: Server, roomId: string) => {
         const animeName = roomFields[2] || "";
         const alternateAnswerRaw = roomFields[3];
         const currentCharacterUrl = roomFields[4] || "";
+        const isBotGame = roomFields[5] == 'true';
         if (status !== 'playing') return;
         await redis.hset(roomKey, { status: 'intermission' });
+        if (isBotGame) {
+            activeSessions.get(roomId)?.stopRound()
+        }
         const alternateName: string[] = JSON.parse(alternateAnswerRaw as string);
         const playersList = Object.entries(playersRaw).map(([userId, playerStr]) => {
             const parsedPlayer = JSON.parse(playerStr);
@@ -614,7 +704,8 @@ export const runRoundTimerLoop = (io: Server, roomId: string, roundId: number, t
                 'hint1Revealed',
                 'hint1',
                 'hint2Revealed',
-                'hint2'
+                'hint2',
+                'isBotGame'
             );
             if (!roomFields) return;
             const status = roomFields[0];
@@ -626,6 +717,7 @@ export const runRoundTimerLoop = (io: Server, roomId: string, roundId: number, t
             const hint1 = roomFields[6] || "";
             const hint2Revealed = roomFields[7];
             const hint2 = roomFields[8] || "";
+            const isBotGame = roomFields[9] == 'true';
             const isSafe = status === 'playing' && currentRound === roundId && currentTurn === turnId;
             if (!isSafe) {
                 clearInterval(timeInterval);
@@ -643,11 +735,17 @@ export const runRoundTimerLoop = (io: Server, roomId: string, roundId: number, t
                 io.to(roomId).emit('hint_reveal', { id: 1, hint: hint1 });
                 pipeline.hset(roomKey, 'hint1Revealed', 'true');
                 shouldExecutePipeline = true;
+                if (isBotGame) {
+                    activeSessions.get(roomId)?.setPhase(2)
+                }
             }
             if (timeLeftInSecond <= guessTime / 3 && hint2Revealed !== 'true') {
                 io.to(roomId).emit('hint_reveal', { id: 2, hint: hint2 });
                 pipeline.hset(roomKey, 'hint2Revealed', 'true');
                 shouldExecutePipeline = true;
+                if (isBotGame) {
+                    activeSessions.get(roomId)?.setPhase(3)
+                }
             }
             if (shouldExecutePipeline) {
                 await pipeline.exec();
@@ -669,12 +767,13 @@ export const loadNextRound = async (io: Server, roomId: string) => {
         const pipeline1 = redis.pipeline();
         pipeline1.hgetall(playerKey);
         pipeline1.lpop(queueKey);
-        pipeline1.hmget(roomKey, 'currentRound', 'currentTurn', 'imagesInOneRound', 'guessTime');
+        pipeline1.hmget(roomKey, 'currentRound', 'currentTurn', 'imagesInOneRound', 'guessTime', 'isBotGame');
         const results1 = await pipeline1.exec();
         if (!results1) return;
         const allPlayersRaw = results1[0][1] as Record<string, string> || {};
         const nextCharacterRaw = results1[1][1] as string | null;
         const roomFields = results1[2][1] as (string | null)[];
+        const isBotGame = roomFields[4] == 'true';
         const resetedAllPlayers: IPlayers[] = [];
         const writePipeline = redis.pipeline();
         for (const [userId, profileStr] of Object.entries(allPlayersRaw)) {
@@ -688,6 +787,9 @@ export const loadNextRound = async (io: Server, roomId: string) => {
         }
         io.to(roomId).emit('room_state_update', resetedAllPlayers);
         if (!nextCharacterRaw) {
+            if (isBotGame) {
+                activeSessions.get(roomId)?.stopRound();
+            }
             writePipeline.hset(roomKey, { status: "ended" });
             await writePipeline.exec();
             const playersList = Object.entries(allPlayersRaw).map(([userId, playerStr]) => {
@@ -741,6 +843,9 @@ export const loadNextRound = async (io: Server, roomId: string) => {
             timerEndsAt,
             players: resetedAllPlayers
         });
+        if (isBotGame && nextCharacter.botGuesses) {
+            activeSessions.get(roomId)?.startRound(nextCharacter.botGuesses)
+        }
         runRoundTimerLoop(io, roomId, nextRound, nextTurn);
     } catch (error) {
         console.error("Critical error inside next round load flow script execution:", error);
@@ -753,43 +858,57 @@ export const startGame = (io: Server, socket: Socket) => {
             const { roomId } = data;
             const roomKey = `room:${roomId}`;
             const queueKey = `${roomKey}:queue`;
+
             const pipeline1 = redis.pipeline();
             pipeline1.exists(roomKey);
-            pipeline1.hmget(roomKey, 'adminId', 'status', 'totalRounds', 'imagesInOneRound');
+            pipeline1.hmget(roomKey, 'adminId', 'status', 'totalRounds', 'imagesInOneRound', 'isBotGame');
             const results1 = await pipeline1.exec();
             if (!results1) return;
+
             const roomExists = results1[0][1] as number;
             const roomFields = results1[1][1] as (string | null)[];
+
             if (roomExists === 0) {
                 return socket.emit('game_error', { message: 'Room does not exist' });
             }
+
             const adminId = roomFields[0];
             const status = roomFields[1];
             const totalRounds = roomFields[2];
             const imagesInOneRound = roomFields[3];
+            const isBotGame = roomFields[4] === 'true';
+
             if (socket.id !== adminId) {
                 return socket.emit('game_error', { message: 'Only room host can start the game' });
             }
             if (status !== 'lobby') return;
+
             const noOfRequiredCharacters = Number(totalRounds || 0) * Number(imagesInOneRound || 0);
             const charactersPool: ICharacter[] = await Character.aggregate([
-                { $sample: { size: noOfRequiredCharacters } }
+                { $sample: { size: noOfRequiredCharacters } },
+                ...(!isBotGame ? [{ $project: { botGuesses: 0 } }] : []),
             ]);
+
             if (charactersPool.length < noOfRequiredCharacters) {
                 return socket.emit("game_error", { message: "Insufficient characters in database pool." });
             }
+
             const pipeline2 = redis.pipeline();
             pipeline2.del(queueKey);
+
             const stringifiedCharacters = charactersPool.map(character => JSON.stringify(character));
             if (stringifiedCharacters.length > 0) {
                 pipeline2.rpush(queueKey, ...stringifiedCharacters);
+                pipeline2.expire(queueKey, 86400);
             }
+
             pipeline2.hset(roomKey, {
                 status: 'playing',
                 currentRound: '1',
                 currentTurn: '0'
             });
             await pipeline2.exec();
+
             io.to(roomId).emit("game_started");
             await loadNextRound(io, roomId);
         } catch (error) {
@@ -817,18 +936,22 @@ export const disconnect = (io: Server, socket: Socket) => {
             const userToRoomKey = `user_to_room:${userId}`;
             const roomId = await redis.get(userToRoomKey);
             if (!roomId) return;
-            const playersHashKey = `room:${roomId}:players`;
-            const playerRaw = await redis.hget(playersHashKey, userId);
-            if (!playerRaw) return;
-            const player: IPlayers = JSON.parse(playerRaw);
-            if (player.socketId !== socket.id) {
-                return;
+            const isBotGameRaw = await redis.hget(`room:${roomId}`, 'isBotGame')
+            const isBotGame = isBotGameRaw == 'true'
+            if (!isBotGame) {
+                const playersHashKey = `room:${roomId}:players`;
+                const playerRaw = await redis.hget(playersHashKey, userId);
+                if (!playerRaw) return;
+                const player: IPlayers = JSON.parse(playerRaw);
+                if (player.socketId !== socket.id) {
+                    return;
+                }
+                player.isOnline = false;
+                const pipeline3 = redis.pipeline();
+                pipeline3.hset(playersHashKey, userId, JSON.stringify(player));
+                await pipeline3.exec();
+                io.to(roomId).emit('player_offline', { socketId: socket.id });
             }
-            player.isOnline = false;
-            const pipeline3 = redis.pipeline();
-            pipeline3.hset(playersHashKey, userId, JSON.stringify(player));
-            await pipeline3.exec();
-            io.to(roomId).emit('player_offline', { socketId: socket.id });
             disconnectionTimers[userId] = setTimeout(async () => {
                 delete disconnectionTimers[userId];
                 await handlePlayerPermanentlyLeft(io, userId);

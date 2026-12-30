@@ -21,6 +21,31 @@ export const SystemMessageToast = (message: string) => {
   );
 };
 
+export const BotPlayIntialisedToast = () => {
+  toast.custom((t) => (
+    <div
+      className={`${t.visible ? "animate-enter" : "animate-leave"} 
+        max-w-md w-full bg-white border-4 border-slate-950 p-4 rounded-xl shadow-[4px_4px_0px_0px_rgba(220,38,38,1)] pointer-events-auto flex items-center space-x-3.5 relative overflow-hidden`}
+    >
+      <div className="absolute top-0 left-0 h-full w-[6px] bg-red-600" />
+      <div className="absolute top-2 right-2 w-2 h-2 rounded-full bg-red-600 animate-pulse" />
+      
+      <div className="flex-shrink-0 w-8 h-8 rounded-lg bg-red-50 border-2 border-slate-950 flex items-center justify-center text-red-600 font-mono text-xs font-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
+        🤖
+      </div>
+      
+      <div className="flex-1 min-w-0">
+        <p className="text-[10px] uppercase tracking-widest font-mono text-slate-400 font-bold">
+          Bot Game
+        </p>
+        <p className="text-xs font-mono font-bold text-slate-950 mt-0.5 tracking-wide">
+          Bot game intialised. <span className="text-red-600 font-black">READY</span>
+        </p>
+      </div>
+    </div>
+  ), { position: "top-center" });
+};
+
 export const RoomCodeCopiedToast = () => {
   toast.custom((t) => (
     <div

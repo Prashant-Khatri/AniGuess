@@ -55,32 +55,48 @@ export default function CreateRoomForm() {
     const [userName, setUserName] = useState<string>("");
     const [errorMessage, setErrorMessage] = useState<string>("");
     const [avatarId, setAvatarId] = useState<number>(0);
-    const { createRoom } = useRoomHandler(socket);
-    const { roomCreatedListener, joinErrorListener } = useSocketListener(socket);
+    const { createRoom, playWithBots } = useRoomHandler(socket);
+    const { roomCreatedListener, joinErrorListener, botPlayIntialisedListener } = useSocketListener(socket);
+
     useEffect(() => {
         const cleanRoomCreated = roomCreatedListener();
         const cleanJoinError = joinErrorListener();
+        const cleanBotPlayIntailised = botPlayIntialisedListener();
         return () => {
             if (cleanRoomCreated) cleanRoomCreated();
             if (cleanJoinError) cleanJoinError();
+            if (cleanBotPlayIntailised) cleanBotPlayIntailised();
         };
     }, []);
-    const submitHandler = (e: React.FormEvent) => {
-        e.preventDefault();
+
+    const validateAndGetUserId = (): string | null => {
         if (userName.trim() === "") {
-            setErrorMessage('Username can\'t be empty');
-            return;
+            setErrorMessage("Username can't be empty");
+            return null;
         }
         if (avatarId === 0) {
-            toast.error('Please select an avatar');
-            return;
+            toast.error("Please select an avatar");
+            return null;
         }
-        let userId = localStorage.getItem('game_user_id');
+        let userId = localStorage.getItem("game_user_id");
         if (!userId) {
-            userId = 'usr_' + Math.random().toString(36).substring(2, 11);
-            localStorage.setItem('game_user_id', userId);
+            userId = "usr_" + Math.random().toString(36).substring(2, 11);
+            localStorage.setItem("game_user_id", userId);
         }
+        return userId;
+    };
+
+    const submitHandler = (e: React.FormEvent) => {
+        e.preventDefault();
+        const userId = validateAndGetUserId();
+        if (!userId) return;
         createRoom(userName, avatarId, userId);
+    };
+
+    const playWithBotsHandler = () => {
+        const userId = validateAndGetUserId();
+        if (!userId) return;
+        playWithBots(userName, avatarId, userId);
     };
 
     return (
@@ -129,13 +145,23 @@ export default function CreateRoomForm() {
                 </label>
                 <AvatarGrid avatarId={avatarId} setAvatarId={setAvatarId} />
             </div>
-            <Button
-                type="submit"
-                disabled={!userName.trim() || avatarId === 0}
-                className="w-full py-4 mt-2 bg-red-600 hover:bg-red-700 disabled:bg-slate-100 text-white disabled:text-slate-400 font-mono font-black tracking-wider text-xs uppercase rounded-xl border-4 border-slate-950 disabled:border-slate-300 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] disabled:shadow-none hover:translate-y-0.5 hover:shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:translate-y-1 active:shadow-none transition-all duration-150 cursor-pointer"
-            >
-                Enter Lobby
-            </Button>
+            <div className="flex flex-col gap-3 pt-2">
+                <Button
+                    type="submit"
+                    disabled={!userName.trim() || avatarId === 0}
+                    className="w-full py-4 bg-red-600 hover:bg-red-700 disabled:bg-slate-100 text-white disabled:text-slate-400 font-mono font-black tracking-wider text-xs uppercase rounded-xl border-4 border-slate-950 disabled:border-slate-300 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] disabled:shadow-none hover:translate-y-0.5 hover:shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:translate-y-1 active:shadow-none transition-all duration-150 cursor-pointer"
+                >
+                    Enter Lobby
+                </Button>
+                <Button
+                    type="button"
+                    onClick={playWithBotsHandler}
+                    disabled={!userName.trim() || avatarId === 0}
+                    className="w-full py-4 bg-slate-950 hover:bg-slate-800 disabled:bg-slate-100 text-white disabled:text-slate-400 font-mono font-black tracking-wider text-xs uppercase rounded-xl border-4 border-slate-950 disabled:border-slate-300 shadow-[4px_4px_0px_0px_rgba(220,38,38,1)] disabled:shadow-none hover:translate-y-0.5 hover:shadow-[2px_2px_0px_0px_rgba(220,38,38,1)] active:translate-y-1 active:shadow-none transition-all duration-150 cursor-pointer"
+                >
+                    Play With Bots 🤖
+                </Button>
+            </div>
         </form>
     );
 }

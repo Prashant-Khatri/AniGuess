@@ -16,5 +16,10 @@ export const useRoomHandler = (socket: Socket) => {
     socket.emit('change_config',{key,value,roomId})
   }
 
-  return { createRoom, joinRoom ,changeRoomConfig};
+  const playWithBots=(userName: string, avatarId: number, userId: string)=>{
+    if (!socket.connected) socket.connect();
+    socket.emit('play-with-bots', { userName, avatarId, userId });
+  }
+
+  return { createRoom, joinRoom ,changeRoomConfig, playWithBots};
 };

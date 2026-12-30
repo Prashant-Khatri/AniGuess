@@ -1,14 +1,12 @@
 import express from 'express'
 import { createServer } from 'http'
 import { Server, Socket } from 'socket.io'
-import { changeRoomConfig, createRoom, joinRoom, syncRoomStateOnDemand } from '../controllers/room.controllers.js'
+import { changeRoomConfig, createRoom, joinRoom, playWithBots, syncRoomStateOnDemand } from '../controllers/room.controllers.js'
 import { disbandRoom, disconnect, handlePlayerGuess, kickPlayer, leaveRoom, playAgain, playAgainToggle, reJoinRoom, startGame, syncEndGameData, syncIntermissionData } from '../controllers/game.controllers.js'
 
 const app = express()
 const server = createServer(app)
 const FRONTEND_URL=process.env.NEXT_FRONTEND_URL!
-
-console.log("Frontend url in socket.ts",FRONTEND_URL)
 
 const io = new Server(server, {
     cors: {
@@ -35,6 +33,7 @@ io.on('connection', (socket: Socket) => {
     reJoinRoom(io,socket)
     syncIntermissionData(io,socket)
     syncEndGameData(io,socket)
+    playWithBots(io,socket)
 })
 
 export { app, io, server }

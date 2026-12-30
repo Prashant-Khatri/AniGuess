@@ -14,6 +14,7 @@ export default function RoasterPanel({ roomId }: RosterPanelProps) {
   const isAdmin = useGameStore((state) => state.isAdmin);
   const status = useGameStore((state) => state.status);
   const players = useGameStore((state) => state.players);
+  const isBotGame = useGameStore((state) => state.isBotGame);
   const { roomStateUpdateListener } = useSocketListener(socket);
   const { handleKickAction, requestRoomData } = useGameHandler(socket);
   useEffect(() => {
@@ -114,7 +115,7 @@ export default function RoasterPanel({ roomId }: RosterPanelProps) {
                       {player.hasGuessed ? 'READY' : 'WAIT'}
                     </span>
                   )}
-                  {isAdmin && !isMe && (
+                  {!isBotGame && isAdmin && !isMe && (
                     <button
                       onClick={() => handleKickAction(roomId, player.socketId)}
                       className="p-1 text-red-600 hover:text-white bg-transparent hover:bg-red-600 rounded border-2 border-transparent hover:border-slate-950 transition-all duration-150 opacity-100 min-[500px]:opacity-0 group-hover/player:opacity-100 cursor-pointer text-[10px] leading-none"

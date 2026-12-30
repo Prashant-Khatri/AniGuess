@@ -1,5 +1,6 @@
 import { redis } from "../config/redis.js";
 import { Socket, Server } from "socket.io"
+import { activeSessions, BotManager, DEFAULT_BOTS } from "../lib/botManager.js";
 
 export interface IPlayers {
     userName: string;
@@ -21,7 +22,6 @@ export const createRoom = (io: Server, socket: Socket) => {
     }) => {
         try {
             const { userName, avatarId, userId } = data
-            console.log("I am inside room.controller backend :",userName,avatarId,userId)
             if (!userName || !avatarId || !userId) {
                 return socket.emit('join_error', { message: 'Fill all the required fields' })
             }
@@ -113,7 +113,8 @@ export const joinRoom = (io: Server, socket: Socket) => {
                 'maxPlayers',
                 'guessTime',
                 'imagesInOneRound',
-                'totalRounds'
+                'totalRounds',
+                'isBotGame'
             )
             pipeline1.sismember(takenAvatarsKey, avatarId)
             pipeline1.hgetall(playerHashKey);
@@ -131,8 +132,13 @@ export const joinRoom = (io: Server, socket: Socket) => {
             const guessTimeRaw=roomFields[2]
             const imagesInOneRoundRaw=roomFields[3]
             const totalRoundsRaw=roomFields[4]
+            const isBotGameRaw=roomFields[5]
+            const isBotGame=isBotGameRaw=='true';
             const avatarTaken=result[2][1] as number
             const players=result[3][1] as Record<string,string> || {}
+            if(isBotGame){
+                return socket.emit('join_error', { message: 'Cannot join this room. This is a bot game' });
+            }
             if (roomStatus !== 'lobby') {
                 return socket.emit('join_error', { message: 'Cannot join this room. The match has already started!' });
             }
@@ -250,6 +256,120 @@ export const syncRoomStateOnDemand = (io: Server, socket: Socket) => {
             socket.emit('room_state_update', playersInRoom);
         } catch (error) {
             console.error('Error fetching on-demand snapshot:', error);
+        }
+    });
+};
+
+const ALL_AVATAR_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+
+export const playWithBots = (io: Server, socket: Socket) => {
+    socket.on('play-with-bots', async (data: {
+        userId: string;
+        userName: string;
+        avatarId: number;
+    }) => {
+        try {
+            const { userName, avatarId, userId } = data;
+
+            if (!userName || !avatarId || !userId) {
+                return socket.emit('join_error', { message: 'Fill all the required fields' });
+            }
+
+            const roomId = Math.floor(100000 + Math.random() * 900000).toString();
+            const roomKey = `room:${roomId}`;
+            const playersHashKey = `${roomKey}:players`;
+            const takenAvatarsKey = `${roomKey}:taken_avatars`;
+            const socketToUserKey = `socket_to_user:${socket.id}`;
+            const userToRoomKey = `user_to_room:${userId}`;
+
+            const hostProfile: IPlayers = {
+                userName,
+                socketId: socket.id,
+                avatarId,
+                score: 0,
+                turnScore: 0,
+                hasGuessed: false,
+                isOnline: true,
+                isAdmin: true,
+                hasReadiedUp: false,
+            };
+
+            const availableAvatars = ALL_AVATAR_IDS
+                .filter((id) => id !== avatarId)
+                .sort(() => Math.random() - 0.5);
+
+            const botProfiles: IPlayers[] = DEFAULT_BOTS.map((bot, index) => ({
+                    userName: bot.userName,
+                    socketId: `bot-${index+1}-socket`,
+                    avatarId: availableAvatars[index],
+                    score: 0,
+                    turnScore: 0,
+                    hasGuessed: false,
+                    isOnline: true,
+                    isAdmin: false,
+                    hasReadiedUp: false,
+            }));
+
+            const pipeline = redis.pipeline();
+            pipeline.hset(roomKey, {
+                roomId,
+                totalRounds: '3',
+                currentRound: '',
+                currentTurn: '',
+                adminId: socket.id,
+                status: 'lobby',
+                currentCharacterName: '',
+                currentCharacterUrl: '',
+                currentAnswer: '',
+                alternateAnswer: JSON.stringify([]),
+                hint1: '',
+                hint2: '',
+                hint1Revealed: 'false',
+                hint2Revealed: 'false',
+                timerEndsAt: '',
+                imagesInOneRound: '5',
+                guessTime: '20',
+                maxPlayers: '8',
+                isBotGame: 'true',
+            });
+
+            pipeline.hset(playersHashKey, userId, JSON.stringify(hostProfile));
+            pipeline.sadd(takenAvatarsKey, avatarId);
+
+            botProfiles.forEach((bot,index)=>{
+                pipeline.hset(playersHashKey,`bot-${index+1}`, JSON.stringify(bot));
+                pipeline.sadd(takenAvatarsKey, bot.avatarId);
+            })
+            pipeline.set(userToRoomKey, roomId);
+            pipeline.set(socketToUserKey, userId);
+
+            pipeline.expire(roomKey, 86400);
+            pipeline.expire(userToRoomKey, 86400);
+            pipeline.expire(socketToUserKey, 86400);
+            pipeline.expire(playersHashKey, 86400);
+            pipeline.expire(takenAvatarsKey, 86400);
+
+            const result = await pipeline.exec();
+            if (!result) {
+                return socket.emit('join_error', { message: 'Internal server error during room provisioning.' });
+            }
+
+            const botManager = new BotManager(io, roomId);
+            activeSessions.set(roomId, botManager);
+
+            socket.join(roomId);
+            socket.emit('bot-game-intialised',{roomId});
+
+            const allPlayers: IPlayers[] = [
+                hostProfile,
+                ...botProfiles
+            ];
+            io.to(roomId).emit('room_state_update', allPlayers);
+        } catch (error) {
+            if (error instanceof Error) {
+                console.log('Failed to create room : ', error.message);
+                socket.emit('join_error', { message: 'Internal server error during room provisioning.' });
+            }
         }
     });
 };

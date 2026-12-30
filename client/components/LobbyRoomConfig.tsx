@@ -12,6 +12,7 @@ function LobbyRoomConfig({ roomId }: { roomId: string }) {
   const guessTime = useGameStore((state) => state.guessTime);
   const imagesInOneRound = useGameStore((state) => state.imagesInOneRound);
   const isAdmin = useGameStore((state) => state.isAdmin);
+  const isBotGame = useGameStore((state) => state.isBotGame);
   const { startGame } = useGameHandler(socket);
   const { configUpdatedListener } = useSocketListener(socket);
   const { changeRoomConfig } = useRoomHandler(socket);
@@ -49,7 +50,7 @@ function LobbyRoomConfig({ roomId }: { roomId: string }) {
         </span>
       </div>
       <div className="flex-1 my-2 grid grid-cols-2 gap-1.5 items-center content-center min-h-0 overflow-y-auto pr-0.5 custom-scrollbar">
-        <div className="flex flex-row items-center justify-between bg-white border-2 border-slate-950 px-2 py-1 rounded-lg shadow-[1.5px_1.5px_0px_0px_rgba(15,23,42,1)] h-8 sm:h-10 w-full gap-2">
+        {!isBotGame && <div className="flex flex-row items-center justify-between bg-white border-2 border-slate-950 px-2 py-1 rounded-lg shadow-[1.5px_1.5px_0px_0px_rgba(15,23,42,1)] h-8 sm:h-10 w-full gap-2">
           <div className="flex items-center space-x-1 flex-shrink-0">
             <span className="text-[10px]">👥</span>
             <p className="text-[9px] font-black font-mono text-slate-950 hidden min-[360px]:inline">Players</p>
@@ -64,7 +65,7 @@ function LobbyRoomConfig({ roomId }: { roomId: string }) {
               <option key={num} value={num}>{num} Max</option>
             ))}
           </select>
-        </div>
+        </div>}
         <div className="flex flex-row items-center justify-between bg-white border-2 border-slate-950 px-2 py-1 rounded-lg shadow-[1.5px_1.5px_0px_0px_rgba(15,23,42,1)] h-8 sm:h-10 w-full gap-2">
           <div className="flex items-center space-x-1 flex-shrink-0">
             <span className="text-[10px]">🎯</span>

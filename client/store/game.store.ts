@@ -24,6 +24,8 @@ interface GameStore {
   setEndGameData: (data: EndGameData | null) => void;
   showAnswerPhase: boolean;
   setShowAnswerPhase: (show: boolean) => void;
+  isBotGame : boolean;
+  setIsBotGame : (flag : boolean)=>void;
   round: number;
   setRound: (round: number | ((prev: number) => number)) => void;
   imageUrl: string;
@@ -71,6 +73,7 @@ export const useGameStore = create<GameStore>()((set) => ({
   intermissionData: null,
   endGameData: null,
   showAnswerPhase: true,
+  isBotGame : false,
   round: 1,
   imageUrl: "",
   hint1: "",
@@ -96,6 +99,11 @@ export const useGameStore = create<GameStore>()((set) => ({
   setIntermissionData: (intermissionData) => set({ intermissionData }),
   setEndGameData: (endGameData) => set({ endGameData }),
   setShowAnswerPhase: (showAnswerPhase) => set({ showAnswerPhase }),
+  setIsBotGame : (flag : boolean)=>{
+    set({
+      isBotGame : flag
+    })
+  },
   setRound: (round) =>
     set((state) => ({
       round: typeof round === "function" ? round(state.round) : round,

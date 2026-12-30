@@ -1,7 +1,7 @@
 import { EndGameData, IntermissionData } from "@/app/room/[roomId]/page";
 import { IPlayers } from "@/components/DisplayScreen";
 import { FeedMessageData } from "@/components/LiveFeedPanel";
-import { GameErrorToast, GameStartedToast, JoinErrorToast, JoinSuccessToast, KickedFromRoomToast, PlayAgainSuccessToast, PlayerJoinedToast, PlayerLeavedToast, PlayerOfflineToast, PlayerRejoinToast, ReadyToPlayAgain, RoomCreatedToast, RoomDisbandedToast, SystemMessageToast } from "@/components/Toast";
+import { BotPlayIntialisedToast, GameErrorToast, GameStartedToast, JoinErrorToast, JoinSuccessToast, KickedFromRoomToast, PlayAgainSuccessToast, PlayerJoinedToast, PlayerLeavedToast, PlayerOfflineToast, PlayerRejoinToast, ReadyToPlayAgain, RoomCreatedToast, RoomDisbandedToast, SystemMessageToast } from "@/components/Toast";
 import { useGameStore } from "@/store/game.store";
 import { useRouter } from "next/navigation";
 import { Socket } from "socket.io-client";
@@ -28,6 +28,7 @@ export const useSocketListener = (socket: Socket) => {
     const setAdminId = useGameStore((s) => s.setAdminId);
     const setIsAdmin = useGameStore((s) => s.setIsAdmin);
     const setIsRefreshing = useGameStore((s) => s.setIsRefreshing);
+    const setIsBotGame = useGameStore((s) => s.setIsBotGame);
     const connectListener = () => {
         const onConnect = () => {
             console.log("Connected to backend! My ID is:", socket.id);
@@ -92,7 +93,6 @@ export const useSocketListener = (socket: Socket) => {
     }
     const gameStartedListener = () => {
         socket.on('game_started', () => {
-            console.log("Inside game started")
             setStatus('playing');
             GameStartedToast()
         });
@@ -156,6 +156,19 @@ export const useSocketListener = (socket: Socket) => {
         });
         return () => {
             socket.off('room_created');
+        };
+    }
+    const botPlayIntialisedListener = () => {
+        socket.on('bot-game-intialised', (data: { roomId: string }) => {
+            const { roomId } = data;
+            setStatus('lobby')
+            setFeedMessagesCollection([])
+            setIsBotGame(true)
+            BotPlayIntialisedToast()
+            router.push(`/room/${roomId}`);
+        });
+        return () => {
+            socket.off('bot-game-intialised');
         };
     }
     const joinErrorListener = () => {
@@ -279,7 +292,6 @@ export const useSocketListener = (socket: Socket) => {
     const playAgainToggleSuccessListener = () => {
         socket.on('play_again_toggle_success', (data: { endGamePayload: EndGameData, userName: string }) => {
             const { endGamePayload, userName } = data;
-            console.log("Inside play again toggle success lsitener : ",endGamePayload,userName)
             setEndGameData(endGamePayload)
             ReadyToPlayAgain(userName);
         });
@@ -307,6 +319,7 @@ export const useSocketListener = (socket: Socket) => {
     const roomDisbandedListener = () => {
         socket.on('room_disbanded', (data) => {
             RoomDisbandedToast()
+            setIsBotGame(false)
             setTimeout(() => {
                 router.push('/');
             }, 1500);
@@ -343,7 +356,12 @@ export const useSocketListener = (socket: Socket) => {
             hint2: string,
             freshPlayers: IPlayers[],
             currentCharacterUrl: string,
-            isAdmin: boolean
+            isAdmin: boolean,
+            isBotGame : boolean,
+            totalRounds : number,
+            imagesInOneRound : number,
+            guessTime : number,
+            maxPlayers : number
         }) => {
             const {
                 status,
@@ -353,7 +371,12 @@ export const useSocketListener = (socket: Socket) => {
                 hint2,
                 freshPlayers,
                 currentCharacterUrl,
-                isAdmin
+                isAdmin,
+                isBotGame,
+                totalRounds,
+                imagesInOneRound,
+                guessTime,
+                maxPlayers
             } = data
             const userId = localStorage.getItem('game_user_id');
             if (status === 'intermission') {
@@ -366,7 +389,6 @@ export const useSocketListener = (socket: Socket) => {
                 setIsAdmin(true)
                 setAdminId(socket.id as string)
             }
-            console.log('Inside rejoin success (listener) : ', data)
             setStatus(status)
             setRound(currentRound)
             setPlayers(freshPlayers)
@@ -375,6 +397,11 @@ export const useSocketListener = (socket: Socket) => {
             setRemainingTime(timeLeftInSecond)
             setImageUrl(currentCharacterUrl)
             setIsRefreshing(false)
+            setIsBotGame(isBotGame)
+            setGuessTime(guessTime),
+            setImagesInOneRound(imagesInOneRound)
+            setMaxPlayers(maxPlayers)
+            setTotalRounds(totalRounds)
         })
         return () => {
             socket.off('rejoin_success')
@@ -383,7 +410,6 @@ export const useSocketListener = (socket: Socket) => {
     const endedDataSyncedListener = () => {
         socket.on('ended_data_synced', (data: EndGameData) => {
             const currentPlayer = data.finalLeaderboard.filter((p) => p.userId === socket.id)
-            console.log("I am inside endedData sync", data, currentPlayer)
             if (currentPlayer && currentPlayer[0] && currentPlayer[0].hasReadiedUp) {
                 setHasReadiedUp(true)
             }
@@ -408,7 +434,6 @@ export const useSocketListener = (socket: Socket) => {
         }) => {
             const { freshPlayers, userName } = data
             setPlayers(freshPlayers)
-            console.log("Player rejoin listener (frontend) : ", freshPlayers)
             PlayerRejoinToast(userName)
         })
         return () => {
@@ -451,6 +476,7 @@ export const useSocketListener = (socket: Socket) => {
         endedDataSyncedListener,
         intermissionDataSyncedListener,
         playerRejoinListener,
-        setIsRefreshingListener
+        setIsRefreshingListener,
+        botPlayIntialisedListener
     }
 }
